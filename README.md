@@ -4,6 +4,8 @@ A sidebar panel for [Orca](https://orca.dev) that shows live NVIDIA GPU, CPU, an
 
 > NVIDIA GPU Scope is an independent community plugin and is not affiliated with or endorsed by NVIDIA Corporation.
 
+This branch contains the Orca plugin. For the VS Code extension, see the [vscode branch](https://github.com/ghlcode/nvidia-gpu-scope-orca/tree/vscode).
+
 ## Features
 
 - Host CPU and memory usage at the top of the panel
@@ -38,10 +40,10 @@ If `nvidia-smi` is installed at a non-standard location, set the `nvidiaSmiPath`
 Requires Orca `1.4.259` or later. Install the release from GitHub and review the requested access in Orca.
 
 ```bash
-orca plugin install ghlcode/nvidia-gpu-scope-orca@v1.0.0
+orca plugin install ghlcode/nvidia-gpu-scope-orca
 ```
 
-For an offline installation, extract the [1.0.0 release ZIP](https://github.com/ghlcode/nvidia-gpu-scope-orca/releases/download/v1.0.0/nvidia-gpu-scope-orca-1.0.0.zip).
+For an offline installation, extract the ZIP attached to an [Orca release](https://github.com/ghlcode/nvidia-gpu-scope-orca/releases) with a `vX.Y.Z` tag.
 
 1. Open **Settings → Plugins → Add plugin → From a folder...** and select the folder containing `orca-plugin.json`.
 2. Approve the plugin when asked. It runs its own Node.js worker to execute `nvidia-smi` and SSH, and requests `settings:own` and `workspace:read`.
@@ -57,7 +59,7 @@ Or use the CLI from this folder. Register the CLI in Orca under **Settings → G
 
 ```bash
 orca plugin dev watch .   # loads this folder into Orca, prints logs/reloads; Ctrl-C unloads
-orca plugin open .        # opens the GPU Scope panel in Orca's right sidebar
+orca plugin open local.nvidia-gpu-scope    # opens an installed folder copy
 orca plugin update local.nvidia-gpu-scope   # refresh an installed folder copy
 ```
 
@@ -109,7 +111,11 @@ Orca transpiles the TypeScript/TSX files directly, so there is no build step.
 
 ## Development
 
+Run the following commands from the root of this repository with Node.js and the Orca CLI installed. The CLI generates local types in `.orca/`. The plugin has no build step or runtime npm dependencies.
+
 ```sh
+orca plugin types .
+npx --yes --package typescript@5.9.3 tsc -p . --noEmit
 orca plugin validate .
 orca plugin test .
 orca plugin check .
@@ -117,12 +123,15 @@ orca plugin check .
 
 Use `orca-ide` on Linux, or the full `orca.exe` path in Windows PowerShell.
 
+## Packaging
+
+Run `git archive --format=zip --output=nvidia-gpu-scope-orca.zip HEAD` from the repository root. The archive contains the committed plugin with `orca-plugin.json` at its root. Reserve `vX.Y.Z` tags for Orca releases from `main` and match the tag to the manifest version. VS Code releases use `vscode-vX.Y.Z` tags. See [change history](CHANGELOG.md).
+
 ## Limitations
 
 - Only NVIDIA GPUs supported by `nvidia-smi` are detected.
 - Remote monitoring uses a POSIX shell. CPU and memory metrics use Linux `/proc`; they are shown as unavailable on hosts that do not provide it. For workspace-following monitoring, the remote workspace path must start with `/`.
 - Remote workspaces must resolve to an Orca SSH target with a unique OpenSSH alias and working non-interactive authentication; arbitrary remote folders not listed by Orca or paired servers without an SSH deployment cannot be matched.
-- On some Windows/WDDM systems, `nvidia-smi` cannot expose compute-process information. All other available metrics continue to update.
 - Metric availability varies by GPU model, driver, and operating mode; unavailable values are shown as `N/A`.
 
 ## License

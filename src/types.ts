@@ -32,6 +32,7 @@ export interface ScopeSource {
   kind: 'local' | 'remote';
   label: string;
   alias?: string;
+  displayName?: string;
   path?: string;
   hostId?: string;
   workspaceId?: string;

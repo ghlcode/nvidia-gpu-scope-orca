@@ -93,7 +93,7 @@ export function orcaCliCandidates(
     if (fileExists(bundled)) return [bundled]
     return ['orca.exe', 'orca']
   }
-  if (platform === 'linux') return ['orca', 'orca-ide']
+  if (platform === 'linux') return ['orca-ide']
   return ['orca']
 }
 

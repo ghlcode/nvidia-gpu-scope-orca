@@ -286,3 +286,27 @@ test('ScopeRuntime keeps last metrics when the source throws and logs status fai
   assert.ok(logs.some((line) => line.includes('statusBar.update failed')))
   runtime.stop()
 })
+
+test('retries a failed status update even when the next sample is unchanged', async () => {
+  let sends = 0
+  const runtime = new ScopeRuntime({
+    source: { snapshot: async () => snapshot([gpu()]) },
+    updateStatusBar: () => { if (++sends === 1) throw new Error('busy') }
+  })
+  await runtime.snapshot()
+  await runtime.snapshot({ force: true })
+  await runtime.snapshot({ force: true })
+  assert.equal(sends, 2)
+  runtime.stop()
+})
+
+test('status sampling failures do not corrupt the workspace sample', async () => {
+  const data = snapshot([gpu()])
+  const runtime = new ScopeRuntime({
+    source: { snapshot: async () => data },
+    statusSnapshot: async () => { throw new Error('local host unavailable') },
+    updateStatusBar: () => {}
+  })
+  assert.equal(await runtime.snapshot(), data)
+  runtime.stop()
+})

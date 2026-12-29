@@ -18,6 +18,7 @@ export interface ScopeMonitorDeps {
     smiCommand: string,
     timeoutMs: number
   ) => RemoteSamplerLike
+  onWorkspaceChange?: (id: string) => void
   now?: () => number
 }
 
@@ -60,9 +61,9 @@ export class ScopeMonitor {
     )) as FocusContext | null
     const workspaceId = context?.workspaceId
 
+    this.workspaceName = context?.displayName ?? ''
     if (workspaceId !== this.workspaceId) {
       this.workspaceId = workspaceId
-      this.workspaceName = context?.displayName ?? ''
       this.resetTarget()
     }
 
@@ -82,7 +83,9 @@ export class ScopeMonitor {
           workspaceId ?? '',
           signal
         )
+        this.deps.onWorkspaceChange?.(this.target.kind === 'remote' ? `ssh:${this.target.alias}` : 'local')
       } catch (error) {
+        this.deps.onWorkspaceChange?.('local')
         if (signal?.aborted) throw error
         const message = error instanceof Error ? error.message : String(error)
         this.failures += 1
@@ -121,9 +124,7 @@ export class ScopeMonitor {
         String(settings.timeoutMs)
       ].join('\u0000')
       if (this.sampler && this.samplerKey !== key) {
-        this.sampler.stop()
-        this.sampler = undefined
-        this.samplerKey = undefined
+        this.stopSampler()
       }
       if (!this.sampler) {
         const createSampler =
@@ -141,7 +142,7 @@ export class ScopeMonitor {
       this.failures = 0
       this.retryAt = 0
       this.lastRemoteError = undefined
-      const gpus = sample.gpuError ? this.lastRemote?.gpus ?? [] : sample.gpus
+      const gpus = sample.gpuError && !sample.gpus.length ? this.lastRemote?.gpus ?? [] : sample.gpus
       this.lastRemote = { gpus, system: sample.system }
       return {
         gpus,
@@ -152,9 +153,7 @@ export class ScopeMonitor {
         timestamp: this.now()
       }
     } catch (error) {
-      this.sampler?.stop()
-      this.sampler = undefined
-      this.samplerKey = undefined
+      this.stopSampler()
       this.failures += 1
       this.retryAt = this.now() + this.retryDelay()
       const message = error instanceof Error ? error.message : String(error)

@@ -106,9 +106,7 @@ export class NvidiaProvider {
   async getGpus(config: NvidiaConfig): Promise<GpuInfo[]> {
     const { fields, rows } = await this.queryGpuRows(config)
 
-    const gpus = rows.map((values): GpuInfo => gpuInfoFromRow(fields, values))
-
-    return gpus
+    return rows.map((values) => gpuInfoFromRow(fields, values))
   }
 
   private async queryGpuRows(config: NvidiaConfig): Promise<{
@@ -120,8 +118,8 @@ export class NvidiaProvider {
       this.cachedForExecutable = config.executable
     }
 
-    const attempts: readonly (readonly string[])[] = this.workingFields
-      ? [this.workingFields]
+    const attempts: readonly (readonly string[])[] = this.workingFields === BASIC_FIELDS
+      ? [BASIC_FIELDS]
       : [ALL_FIELDS, BASIC_FIELDS]
 
     const failures: string[] = []
@@ -136,14 +134,16 @@ export class NvidiaProvider {
       lastOutcome = outcome
 
       if (outcome.code === 0) {
-        const rows = parseCsv(outcome.stdout)
+        const rows = parseCsv(outcome.stdout).filter(
+          (row) => row.length === fields.length && /^\d+$/.test(row[0])
+        )
 
         if (rows.length > 0) {
           this.workingFields = fields
           return { fields, rows }
         }
 
-        lastDetail = 'no GPUs reported (exit code 0, empty output)'
+        lastDetail = `no valid GPU rows: ${outcome.stdout.trim().slice(0, MAX_DETAIL_LENGTH) || 'empty output'}`
         failures.push(lastDetail)
         continue
       }
@@ -151,6 +151,7 @@ export class NvidiaProvider {
       lastDetail = describeOutcome(outcome, config.timeoutMs)
       const scope = fields === ALL_FIELDS ? 'full query' : 'basic query'
       failures.push(`${scope} failed: ${lastDetail}`)
+      if (outcome.timedOut || outcome.spawnError || outcome.code === 6) break
     }
 
     const summary =

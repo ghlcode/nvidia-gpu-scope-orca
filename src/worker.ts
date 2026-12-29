@@ -43,8 +43,12 @@ export function activateWith(
     if (!servers) return current
     const overview = servers.snapshot()
     const activeHostId = workspaceHostId(current.source)
+    const active = overview.hosts.find((host) => host.id === activeHostId)
     overview.hosts = overview.hosts.filter((host) => host.id !== activeHostId)
     const snapshot = { ...current, servers: overview }
+    if (active && current.source) {
+      snapshot.source = { ...current.source, displayName: active.name }
+    }
     if (servers.pin !== undefined) snapshot.pin = servers.pin
     return snapshot
   }
@@ -114,14 +118,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     system: new SystemMonitor(),
     readSettings: () => orca.settings.get()
   })
+  const servers = new ServerMonitor()
   const monitor = new ScopeMonitor({
     host: orca.host,
     readSettings: () => orca.settings.get(),
     localSnapshot: () => local.snapshot(),
+    onWorkspaceChange: (id) => servers.setWorkspace(id),
     resolveTarget: resolveWorkspaceTarget
   })
   activeMonitor = monitor
-  const servers = new ServerMonitor()
   activeServers = servers
 
   let settingsRevision = 0

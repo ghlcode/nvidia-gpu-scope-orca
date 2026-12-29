@@ -83,3 +83,44 @@ test('samples hosts independently, keeps last readings after disconnect, and sto
   }
   assert.deepEqual(stopped.sort(), ['cpu', 'cpu', 'slow'])
 })
+
+test('a pinned workspace reuses the named SSH alias and pauses its extra sampler when active', async () => {
+  let opened = 0
+  let stopped = 0
+  const monitor = new ServerMonitor(() => {
+    opened++
+    return { sample: async () => ({ gpus: [] }), stop: () => { stopped++ } }
+  })
+  try {
+    const settings = { monitoredServers: 'Lab = lab', statusPin: '{"hostId":"ssh:lab"}' }
+    monitor.configure(settings)
+    await Promise.resolve()
+    assert.equal(opened, 1)
+    assert.equal(monitor.snapshot().hosts[0].name, 'Lab')
+    monitor.setWorkspace('ssh:lab')
+    assert.equal(stopped, 1)
+    monitor.configure(settings)
+    monitor.refresh(true)
+    assert.equal(opened, 1)
+    monitor.setWorkspace('local')
+    assert.equal(opened, 2)
+  } finally {
+    monitor.dispose()
+  }
+})
+
+test('legacy pins for bare SSH aliases keep the selected GPU', () => {
+  const monitor = new ServerMonitor(() => ({ sample: async () => ({ gpus: [] }), stop: () => {} }))
+  try {
+    monitor.configure({
+      monitoredServers: 'lab',
+      statusPin: JSON.stringify({ hostId: JSON.stringify(['lab', null, null]), gpuUuid: 'GPU-x' })
+    })
+    assert.deepEqual(monitor.pin, { hostId: 'ssh:lab', gpuUuid: 'GPU-x' })
+    monitor.configure({ statusPin: JSON.stringify({ hostId: JSON.stringify(['lab', null, null]) }) })
+    assert.equal(monitor.pin, null)
+    assert.equal(monitor.snapshot().hosts.length, 0)
+  } finally {
+    monitor.dispose()
+  }
+})

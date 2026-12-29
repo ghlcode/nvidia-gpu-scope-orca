@@ -47,49 +47,50 @@ export function buildRemoteScript(path: string | undefined, smiCommand: string):
     "    printf 'ERR:nvidia-smi was not found on the remote host.\\n'",
     '    return',
     '  fi',
-    `  out=$("$SMI" "--query-gpu=${fullFields}" "--format=csv,noheader,nounits" 2>&1)`,
-    '  rc=$?',
-    '  if [ "$rc" -eq 0 ] && [ -n "$out" ]; then',
-    "    printf '%s\\n' \"$out\" | sed 's/^/R:/'",
-    '  else',
-    `    out2=$("$SMI" "--query-gpu=${basicFields}" "--format=csv,noheader,nounits" 2>&1)`,
-    '    rc2=$?',
-    '    if [ "$rc2" -eq 0 ] && [ -n "$out2" ]; then',
-    "      printf '%s\\n' \"$out2\" | sed 's/^/B:/'",
-    '    else',
-    '      if [ "$rc2" -eq 0 ] && [ -z "$out2" ]; then',
-    "        printf 'no GPUs reported (exit code 0, empty output)\\n' | sed 's/^/ERR:/'",
-    '      else',
-    '        src="$out2"',
-    '        [ -n "$src" ] || src="$out"',
-    "        printf '%s\\n' \"$src\" | sed 's/^/ERR:/'",
-    '      fi',
-    '    fi',
-    '  fi',
-    '}',
-    'prev_idle=',
-    'prev_total=',
-    'while IFS= read -r _request; do',
-    '  collect_gpus',
-    '  if [ -r /proc/stat ]; then',
-    "    stat=$(awk '/^cpu /{idle=$5; total=0; for(i=2;i<=NF;i++) total+=$i; print idle, total}' /proc/stat 2>/dev/null)",
-    '    set -- $stat',
-    '    idle=${1:-0}',
-    '    total=${2:-0}',
-    "    cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 0)",
-    "    mem=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t>0){u=t-a; if(u<0)u=0; printf \"%.0f %.0f %.0f\", u*1024, t*1024, (u/t)*100} else printf \"0 0 0\"}' /proc/meminfo 2>/dev/null)",
-    '    if [ -n "$prev_idle" ] && [ "$total" -gt "$prev_total" ]; then',
-    "      cpu=$(awk -v ti=\"$total\" -v pi=\"$prev_total\" -v id=\"$idle\" -v pid=\"$prev_idle\" 'BEGIN{d=ti-pi; v=(1-(id-pid)/d)*100; if(v<0)v=0; if(v>100)v=100; printf \"%.1f\", v}')",
-    '    else',
-    '      cpu=0',
-    '    fi',
-    '    prev_idle=$idle',
-    '    prev_total=$total',
-    '    set -- $mem',
-    "    printf 'S:%s %s %s %s %s\\n' \"$cpu\" \"$cores\" \"${1:-0}\" \"${2:-0}\" \"${3:-0}\"",
-    '  else',
-    "    printf 'S:0 0 0 0 0\\n'",
-    '  fi',
+    '  out=',
+    // Remember a working fallback for the lifetime of this SSH session.
+    "  if [ \"$basic_only\" != 1 ]; then",
+    `    out=$("$SMI" "--query-gpu=${fullFields}" "--format=csv,noheader,nounits" 2>&1)`,
+    "    if [ \"$?\" -eq 0 ] && [ -n \"$out\" ]; then",
+    "      printf '%s\\n' \"$out\" | sed 's/^/R:/'",
+    "      return",
+    "    fi",
+    "  fi",
+    `  basic=$("$SMI" "--query-gpu=${basicFields}" "--format=csv,noheader,nounits" 2>&1)`,
+    "  if [ \"$?\" -eq 0 ] && [ -n \"$basic\" ]; then",
+    "    basic_only=1",
+    "    printf '%s\\n' \"$basic\" | sed 's/^/B:/'",
+    "  else",
+    "    basic_only=0",
+    "    printf '%s\\n' \"${basic:-${out:-no GPUs reported}}\" | sed 's/^/ERR:/'",
+    "  fi",
+    "}",
+    "basic_only=0",
+    "prev_idle=",
+    "prev_total=",
+    "while IFS= read -r _request; do",
+    "  collect_gpus",
+    "  if [ -r /proc/stat ] && [ -r /proc/meminfo ]; then",
+    // One awk pass reads CPU and memory. Exclude guest ticks already in user/nice.
+    "    stats=$(awk -v pi=\"$prev_idle\" -v pt=\"$prev_total\" '",
+    "      /^cpu / { idle=$5+$6; for (i=2; i<=9; i++) total+=$i }",
+    "      /^cpu[0-9]+ / { cores++ }",
+    "      /^MemTotal:/ { memory=$2 }",
+    "      /^MemAvailable:/ { available=$2; found=1 }",
+    "      END {",
+    "        cpu=(pt!=\"\" && total>pt) ? 100*(1-(idle-pi)/(total-pt)) : 0",
+    "        if (cpu<0) cpu=0",
+    "        if (cpu>100) cpu=100",
+    "        if (!found) memory=0",
+    "        used=(memory>available) ? memory-available : 0",
+    "        printf \"%.0f %.0f %.1f %d %.0f %.0f %.1f\", idle,total,cpu,cores,used*1024,memory*1024,(memory>0 ? used*100/memory : 0)",
+    "      }",
+    "    ' /proc/stat /proc/meminfo 2>/dev/null)",
+    "    set -- $stats",
+    "    prev_idle=$1",
+    "    prev_total=$2",
+    "    printf 'S:%s %s %s %s %s\\n' \"$3\" \"$4\" \"$5\" \"$6\" \"$7\"",
+    "  fi",
     "  printf 'END\\n'",
     'done'
   ].join('\n')
@@ -203,6 +204,7 @@ export class RemoteSampler implements RemoteSamplerLike {
   private readonly path?: string
   private readonly timeoutMs: number
   private buffer = ''
+  private received = 0
   private lines: string[] = []
   private stderr = ''
   private pending = false
@@ -228,7 +230,7 @@ export class RemoteSampler implements RemoteSamplerLike {
     this.child.stderr?.setEncoding('utf8')
     this.child.stdout?.on('data', (chunk: string) => this.onStdout(chunk))
     this.child.stderr?.on('data', (chunk: string) => {
-      if (this.stderr.length < 4000) this.stderr += chunk
+      this.stderr = (this.stderr + chunk).slice(-4000)
     })
     this.child.stdin?.on('error', () => this.fail(new Error(this.exitMessage(1))))
     this.child.once('error', (error: { code?: string; message?: string }) => {
@@ -258,6 +260,7 @@ export class RemoteSampler implements RemoteSamplerLike {
 
     this.pending = true
     this.lines = []
+    this.received = 0
     this.pendingPromise = new Promise<RemoteSample>((resolve, reject) => {
       this.resolvePending = resolve
       this.rejectPending = reject
@@ -276,27 +279,16 @@ export class RemoteSampler implements RemoteSamplerLike {
 
   stop(): void {
     if (this.stopped) return
-    this.stopped = true
-    if (this.timer !== undefined) clearTimeout(this.timer)
-    const error = new Error('Remote GPU session stopped.')
-    if (this.pending) this.rejectPending?.(error)
-    this.pending = false
-    try {
-      this.child.stdin?.destroy()
-    } catch {
-      // already closed
-    }
-    if (!this.child.killed) {
-      try {
-        this.child.kill()
-      } catch {
-        // already exited
-      }
-    }
+    this.fail(new Error('Remote GPU session stopped.'))
   }
 
   private onStdout(chunk: string): void {
     if (this.stopped) return
+    this.received += chunk.length
+    if (this.received > 1024 * 1024) {
+      this.fail(new Error('SSH sample exceeded the output limit.'))
+      return
+    }
     this.buffer += chunk
     let newline = this.buffer.indexOf('\n')
     while (newline >= 0) {

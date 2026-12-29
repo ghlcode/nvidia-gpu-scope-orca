@@ -115,7 +115,7 @@ export function buildStatusBar(snapshot: GpuScopeSnapshot | undefined): StatusBa
     ? snapshot.error.replace(/\s*\n\s*/g, ' | ').trim()
     : undefined
 
-  const hostName = source?.alias || sourceLabel
+  const hostName = source?.displayName || source?.alias || sourceLabel
   const pinned = snapshot.pin?.gpuUuid ? gpus[0] : undefined
   const text = pinned
     ? `${cap(hostName, 30)} · GPU ${pinned.index} · ${shortGpuName(pinned.name)}`
@@ -244,21 +244,17 @@ export class ScopeRuntime {
   }
 
   private async pushStatus(snapshot: GpuScopeSnapshot | undefined): Promise<void> {
-    const selected = snapshot && this.deps.statusSnapshot
-      ? await this.deps.statusSnapshot(snapshot)
-      : snapshot
-    const update = buildStatusBar(selected)
-    const signature = [
-      update.text,
-      update.icon,
-      update.tone,
-      update.tooltip,
-      String(update.visible ?? true)
-    ].join('\u0000')
-    if (signature === this.lastStatusSignature) return
-    this.lastStatusSignature = signature
+    if (this.stopped) return
     try {
+      const selected = snapshot && this.deps.statusSnapshot
+        ? await this.deps.statusSnapshot(snapshot)
+        : snapshot
+      if (this.stopped) return
+      const update = buildStatusBar(selected)
+      const signature = JSON.stringify(update)
+      if (signature === this.lastStatusSignature) return
       await this.deps.updateStatusBar(update)
+      this.lastStatusSignature = signature
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.deps.log?.(`statusBar.update failed: ${message}`)

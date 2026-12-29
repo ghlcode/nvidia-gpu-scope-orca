@@ -228,7 +228,7 @@ test('NvidiaProvider reports the real nvidia-smi failure detail', async () => {
       const message = error instanceof Error ? error.message : String(error)
       return (
         message.includes('full query failed: exit code 6: No devices were found') &&
-        message.includes('basic query failed') &&
+        !message.includes('basic query failed') &&
         message.includes('nvidia-smi cannot see a GPU on this host')
       )
     }
@@ -319,4 +319,17 @@ test('GpuService keeps last good metrics after a provider error', async () => {
   assert.equal(second.gpus.length, 1)
   assert.equal(second.error, 'driver not responding')
   assert.deepEqual(second.system, system)
+})
+
+test('rejects malformed rows and avoids a second call after a timeout', async () => {
+  let calls = 0
+  const provider = new NvidiaProvider(async () => {
+    calls++
+    return outcome({ code: null, timedOut: true })
+  })
+  const config = { executable: 'nvidia-smi', timeoutMs: 1000 }
+  await assert.rejects(() => provider.getGpus(config), /timed out/)
+  assert.equal(calls, 1)
+  const invalid = new NvidiaProvider(async () => outcome({ stdout: 'No devices were found' }))
+  await assert.rejects(() => invalid.getGpus(config), /No devices were found/)
 })

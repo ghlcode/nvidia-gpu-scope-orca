@@ -178,7 +178,7 @@ test('orcaCliCandidates picks per-OS Orca CLI names', () => {
   )
   assert.deepEqual(
     orcaCliCandidates('linux', '/usr/bin/node', {}, () => false),
-    ['orca', 'orca-ide']
+    ['orca-ide']
   )
   assert.deepEqual(
     orcaCliCandidates('darwin', '/usr/local/bin/node', {}, () => false),

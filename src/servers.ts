@@ -32,7 +32,9 @@ export function parseServers(raw: unknown) {
       errors.push(`Line ${index + 1}: use an SSH alias or [user@]host[:port], optionally preceded by a name and =.`)
       continue
     }
-    const id = JSON.stringify([alias, parts.user, port])
+    const id = !parts.user && !port && !ipv6
+      ? `ssh:${alias}`
+      : JSON.stringify([alias, parts.user, port])
     if (hosts.has(id)) {
       errors.push(`Line ${index + 1}: this SSH destination is already listed.`)
       continue
@@ -52,6 +54,17 @@ interface ServerEntry {
   retryAt: number
 }
 
+function newEntry(config: ConfiguredServer): ServerEntry {
+  const { id, name, address } = config
+  return {
+    config,
+    snapshot: { id, name, address, status: 'connecting', gpus: [] },
+    sampling: false,
+    failures: 0,
+    retryAt: 0
+  }
+}
+
 type SamplerFactory = (connection: SshConnection, command: string, timeout: number) => RemoteSamplerLike
 
 // Each host samples independently so a slow SSH handshake cannot delay healthy hosts.
@@ -62,6 +75,7 @@ export class ServerMonitor {
   private settings = parseSettings({})
   private timer?: ReturnType<typeof setTimeout>
   private disposed = false
+  private workspaceId = 'local'
 
   constructor(
     private readonly createSampler: SamplerFactory = (connection, command, timeout) =>
@@ -87,11 +101,20 @@ export class ServerMonitor {
       this.pin = { hostId: saved.hostId }
       if ('gpuUuid' in saved && typeof saved.gpuUuid === 'string') this.pin.gpuUuid = saved.gpuUuid
     }
+    // Older versions encoded bare aliases as [alias, null, null].
+    if (this.pin?.hostId.startsWith('[') && !hosts.has(this.pin.hostId)) {
+      for (const [id, host] of hosts) {
+        if (id.startsWith('ssh:') && this.pin.hostId === JSON.stringify([host.address, null, null])) {
+          this.pin.hostId = id
+          break
+        }
+      }
+    }
     // A pinned workspace alias remains available after switching workspaces.
     const pinnedId = this.pin?.hostId
     if (pinnedId?.startsWith('ssh:')) {
       const alias = pinnedId.slice(4)
-      if (/^[a-z0-9_][a-z0-9_.-]*$/i.test(alias)) {
+      if (!hosts.has(pinnedId) && /^[a-z0-9_][a-z0-9_.-]*$/i.test(alias)) {
         hosts.set(pinnedId, { id: pinnedId, name: alias, address: alias, connection: { alias } })
       }
     } else if (pinnedId && pinnedId !== 'local' && !hosts.has(pinnedId)) {
@@ -107,13 +130,7 @@ export class ServerMonitor {
         entry.config = config
         entry.snapshot = { ...entry.snapshot, name: config.name, address: config.address }
       } else {
-        entry = {
-          config,
-          snapshot: { id, name: config.name, address: config.address, status: 'connecting', gpus: [] },
-          sampling: false,
-          failures: 0,
-          retryAt: 0
-        }
+        entry = newEntry(config)
       }
       nextEntries.set(id, entry)
     }
@@ -127,6 +144,20 @@ export class ServerMonitor {
     this.tick()
   }
 
+  // ScopeMonitor owns the active SSH alias and validates its workspace path.
+  // Retire the old entry so late results from its sampler cannot leak through.
+  setWorkspace(id: string): void {
+    if (this.disposed || this.workspaceId === id) return
+    const previous = this.entries.get(this.workspaceId)
+    this.workspaceId = id
+    const active = this.entries.get(id)
+    if (active) {
+      active.sampler?.stop()
+      this.entries.set(id, newEntry(active.config))
+    }
+    if (previous && !previous.sampling) void this.sample(previous)
+  }
+
   snapshot(): ServerOverview {
     return {
       hosts: [...this.entries.values()].map((entry) => entry.snapshot),
@@ -136,6 +167,7 @@ export class ServerMonitor {
 
   refresh(force = false): void {
     for (const entry of this.entries.values()) {
+      if (entry.config.id === this.workspaceId) continue
       if (!entry.sampling && (force || entry.retryAt <= this.now())) void this.sample(entry)
     }
   }

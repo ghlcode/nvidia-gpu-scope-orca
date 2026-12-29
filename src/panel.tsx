@@ -78,7 +78,14 @@ async function savePin(next: StatusPin | null): Promise<void> {
   if (read(savingPin)) return
   set(savingPin, true)
   try {
-    await settings.set('statusPin', next ? JSON.stringify(next) : '')
+    // Store configured aliases in their original destination format. Removing
+    // a configured server must not turn its pin into a permanent workspace.
+    const configured = next?.hostId.startsWith('ssh:') &&
+      read(snapshot)?.servers?.hosts.some(host => host.id === next.hostId)
+    const saved = configured && next
+      ? { ...next, hostId: JSON.stringify([next.hostId.slice(4), null, null]) }
+      : next
+    await settings.set('statusPin', saved ? JSON.stringify(saved) : '')
     set(activePin, next)
     set(pinnedGpuUuid, next?.gpuUuid ?? null)
     set(pinError, null)
@@ -111,15 +118,10 @@ function refreshButton(): void {
   triggerRefresh?.()
 }
 
-function orderGpus(gpus: readonly GpuInfo[], pinned: string | null): GpuInfo[] {
-  return gpus
-    .map((gpu, position) => ({ gpu, position }))
-    .sort((left, right) => {
-      const leftPinned = left.gpu.uuid === pinned ? 1 : 0
-      const rightPinned = right.gpu.uuid === pinned ? 1 : 0
-      return rightPinned - leftPinned || left.position - right.position
-    })
-    .map((entry) => entry.gpu)
+function orderGpus(gpus: readonly GpuInfo[], pinned: string | null): readonly GpuInfo[] {
+  const index = pinned ? gpus.findIndex(gpu => gpu.uuid === pinned) : -1
+  if (index <= 0) return gpus
+  return [gpus[index], ...gpus.slice(0, index), ...gpus.slice(index + 1)]
 }
 
 function usageMeter(label: string, value: number) {
@@ -347,6 +349,7 @@ function workspaceCard(
 export function setup(ctx: PanelContext): () => void {
   let stopped = false
   let lastDetailsRequest = 0
+  let requestId = 0
   let timer: ReturnType<typeof setTimeout> | undefined
 
   ctx.subscriptions.push(plugin.on('gpu.details', (request) => {
@@ -390,9 +393,10 @@ export function setup(ctx: PanelContext): () => void {
       timer = undefined
     }
 
+    const id = ++requestId
     try {
       const next = await plugin.request('gpu.snapshot', { force }, { signal: ctx.signal })
-      if (stopped) return
+      if (stopped || id !== requestId) return
       if (next.detailsRequest && next.detailsRequest > lastDetailsRequest) {
         lastDetailsRequest = next.detailsRequest
         set(expanded, true)
@@ -411,7 +415,7 @@ export function setup(ctx: PanelContext): () => void {
       set(requestError, null)
       schedule(clampIntervalMs(next.refreshIntervalMs))
     } catch (error) {
-      if (stopped || ctx.signal.aborted) return
+      if (stopped || id !== requestId || ctx.signal.aborted) return
       set(requestError, error instanceof Error ? error.message : String(error))
       schedule(2000)
     }
@@ -420,15 +424,7 @@ export function setup(ctx: PanelContext): () => void {
   triggerRefresh = refresh
   void requestSnapshot(false)
 
-  ctx.subscriptions.push({
-    dispose: () => {
-      stopped = true
-      if (timer !== undefined) {
-        clearTimeout(timer)
-        timer = undefined
-      }
-    }
-  })
+  ctx.subscriptions.push({ dispose: stop })
   return stop
 }
 
