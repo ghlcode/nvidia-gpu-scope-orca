@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
 import { GpuMonitorService } from "../core/GpuMonitorService";
 import { SystemMonitor } from "../core/SystemMonitor";
@@ -7,7 +8,8 @@ export class DashboardProvider implements vscode.WebviewViewProvider {
 
   private readonly system = new SystemMonitor();
   private view?: vscode.WebviewView;
-  private subscription?: vscode.Disposable;
+  private subscriptions: vscode.Disposable[] = [];
+  private ready = false;
 
   constructor(
     private readonly monitor: GpuMonitorService,
@@ -15,6 +17,7 @@ export class DashboardProvider implements vscode.WebviewViewProvider {
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
+    this.dispose();
     this.view = view;
 
     const mediaRoot = vscode.Uri.joinPath(this.extensionUri, "media");
@@ -23,43 +26,38 @@ export class DashboardProvider implements vscode.WebviewViewProvider {
       localResourceRoots: [mediaRoot]
     };
 
+    this.subscriptions = [
+      this.monitor.onDidUpdate(() => this.sendUpdate()),
+      view.onDidChangeVisibility(() => this.sendUpdate()),
+      view.webview.onDidReceiveMessage(message => {
+        if (message?.type === "ready") {
+          this.ready = true;
+          this.sendUpdate();
+        }
+      }),
+      view.onDidDispose(() => this.dispose())
+    ];
     view.webview.html = this.html(view.webview);
+  }
 
-    this.subscription?.dispose();
-    this.subscription = this.monitor.onDidUpdate(() => this.sendUpdate());
-
-    view.onDidDispose(() => {
-      this.subscription?.dispose();
-      this.subscription = undefined;
-      this.view = undefined;
-    });
-
-    this.sendUpdate();
+  dispose(): void {
+    this.ready = false;
+    this.view = undefined;
+    for (const subscription of this.subscriptions.splice(0)) subscription.dispose();
   }
 
   private sendUpdate(): void {
-    if (!this.view) {
-      return;
-    }
-
-    const gpus = this.monitor.gpus ?? [];
-    const histories: Record<string, unknown> = {};
-
-    for (const gpu of gpus) {
-      histories[gpu.uuid] = this.monitor.getHistory(gpu.uuid);
-    }
-
+    if (!this.ready || !this.view?.visible) return;
     void this.view.webview.postMessage({
       type: "gpu-update",
-      gpus,
-      histories,
+      gpus: this.monitor.gpus,
       system: this.system.sample(),
       error: this.monitor.lastError
     });
   }
 
   private html(webview: vscode.Webview): string {
-    const nonce = this.createNonce();
+    const nonce = randomBytes(24).toString("base64");
     const cssUri = webview.asWebviewUri(
       vscode.Uri.joinPath(this.extensionUri, "media", "dashboard.css")
     );
@@ -81,16 +79,5 @@ export class DashboardProvider implements vscode.WebviewViewProvider {
   <script nonce="${nonce}" src="${jsUri}"></script>
 </body>
 </html>`;
-  }
-
-  private createNonce(): string {
-    const characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let value = "";
-
-    for (let index = 0; index < 32; index += 1) {
-      value += characters[Math.floor(Math.random() * characters.length)];
-    }
-
-    return value;
   }
 }

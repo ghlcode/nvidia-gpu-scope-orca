@@ -4,7 +4,8 @@ import { GpuProvider } from "../providers/GpuProvider";
 
 export class GpuMonitorService implements vscode.Disposable {
   private timer?: NodeJS.Timeout;
-  private updating = false;
+  private pending?: Promise<void>;
+  private disposed = false;
   private readonly history = new Map<string, GpuSnapshot[]>();
   private readonly emitter = new vscode.EventEmitter<GpuMonitorState>();
 
@@ -16,7 +17,7 @@ export class GpuMonitorService implements vscode.Disposable {
   constructor(private readonly provider: GpuProvider) {}
 
   start(): void {
-    if (this.timer) {
+    if (this.timer || this.disposed) {
       return;
     }
 
@@ -32,27 +33,29 @@ export class GpuMonitorService implements vscode.Disposable {
   }
 
   restart(): void {
+    if (!this.timer) return;
     this.stop();
     this.start();
   }
 
-  async refresh(): Promise<void> {
-    if (this.updating) {
-      return;
-    }
+  refresh(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    this.pending ??= this.collect().finally(() => { this.pending = undefined; });
+    return this.pending;
+  }
 
-    this.updating = true;
-
+  private async collect(): Promise<void> {
     try {
-      this.gpus = await this.provider.getGpus();
+      const gpus = await this.provider.getGpus();
+      if (this.disposed) return;
+      this.gpus = gpus;
       this.lastError = undefined;
       this.recordHistory(this.gpus);
       this.emitter.fire({ gpus: this.gpus, error: undefined });
     } catch (error) {
+      if (this.disposed) return;
       this.lastError = error instanceof Error ? error.message : String(error);
       this.emitter.fire({ gpus: this.gpus, error: this.lastError });
-    } finally {
-      this.updating = false;
     }
   }
 
@@ -65,7 +68,7 @@ export class GpuMonitorService implements vscode.Disposable {
       .getConfiguration("gpuScope")
       .get<number>("refreshInterval", 1000);
 
-    const interval = Math.max(500, Number(configured) || 1000);
+    const interval = Math.max(500, Math.min(10000, Number(configured) || 1000));
     this.timer = setInterval(() => void this.refresh(), interval);
   }
 
@@ -77,6 +80,10 @@ export class GpuMonitorService implements vscode.Disposable {
     const maxSamples = Math.max(10, Math.min(600, Number(configured) || 60));
     const now = Date.now();
 
+    const active = new Set(gpus.map(gpu => gpu.uuid));
+    for (const uuid of this.history.keys()) {
+      if (!active.has(uuid)) this.history.delete(uuid);
+    }
     for (const gpu of gpus) {
       const list = this.history.get(gpu.uuid) ?? [];
       list.push({
@@ -88,8 +95,8 @@ export class GpuMonitorService implements vscode.Disposable {
         powerDraw: gpu.powerDraw
       });
 
-      while (list.length > maxSamples) {
-        list.shift();
+      if (list.length > maxSamples) {
+        list.splice(0, list.length - maxSamples);
       }
 
       this.history.set(gpu.uuid, list);
@@ -97,7 +104,9 @@ export class GpuMonitorService implements vscode.Disposable {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.stop();
+    this.history.clear();
     this.emitter.dispose();
   }
 }

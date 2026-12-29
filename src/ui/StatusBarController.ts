@@ -30,7 +30,7 @@ export class StatusBarController implements vscode.Disposable {
     const gpus = state.gpus ?? [];
     const error = state.error;
 
-    if (error && gpus.length === 0) {
+    if (error) {
       this.setStatusText("$(warning) GPU Scope");
       this.setSimpleTooltip(`error:${error}`, `NVIDIA GPU Scope: ${error}`);
       return;
@@ -44,12 +44,13 @@ export class StatusBarController implements vscode.Disposable {
 
     this.setStatusText("$(pulse) GPU Scope");
 
-    const signature = this.tooltipSignature(gpus);
     const now = Date.now();
-    const firstTooltip = this.lastTooltipSignature === "";
+    const firstTooltip = typeof this.item.tooltip === "string";
     const intervalElapsed = now - this.lastTooltipAt >= this.tooltipMinIntervalMs;
 
-    if (firstTooltip || (signature !== this.lastTooltipSignature && intervalElapsed)) {
+    if (!firstTooltip && !intervalElapsed) return;
+    const signature = this.tooltipSignature(gpus);
+    if (firstTooltip || signature !== this.lastTooltipSignature) {
       this.item.tooltip = this.buildTooltip(gpus);
       this.lastTooltipSignature = signature;
       this.lastTooltipAt = now;
@@ -73,18 +74,10 @@ export class StatusBarController implements vscode.Disposable {
   }
 
   private tooltipSignature(gpus: GpuInfo[]): string {
-    return gpus
-      .map(gpu => {
-        const memoryPercent = gpu.memoryTotalMiB > 0
-          ? (gpu.memoryUsedMiB / gpu.memoryTotalMiB) * 100
-          : 0;
-
-        const utilizationBucket = Math.round((Number(gpu.utilization) || 0) / 5) * 5;
-        const memoryBucket = Math.round(memoryPercent / 2) * 2;
-
-        return [gpu.uuid, utilizationBucket, memoryBucket].join(":");
-      })
-      .join("|");
+    return gpus.map(gpu => [
+      gpu.uuid, gpu.index, gpu.name, Math.round(gpu.utilization),
+      gpu.memoryUsedMiB, gpu.memoryTotalMiB
+    ].join(":")).join("|");
   }
 
   private buildTooltip(gpus: GpuInfo[]): vscode.MarkdownString {

@@ -74,7 +74,7 @@
         'mem',
         'Memory',
         '',
-        fmtGB(sys.memoryUsedBytes) + ' / ' + fmtGB(sys.memoryTotalBytes) + ' GB',
+        fmtGB(sys.memoryUsedBytes) + ' / ' + fmtGB(sys.memoryTotalBytes) + ' GiB',
         memoryPercent
       )
     );
@@ -148,7 +148,7 @@
     grid.append(
       card('Utilization', fmt(gpu.utilization, '%'), gpu.utilization),
       temperaturePowerCard(gpu),
-      card('VRAM', fmtGiB(gpu.memoryUsedMiB) + ' / ' + fmtGiB(gpu.memoryTotalMiB) + ' GB', memoryPct)
+      card('VRAM', fmtGiB(gpu.memoryUsedMiB) + ' / ' + fmtGiB(gpu.memoryTotalMiB) + ' GiB', memoryPct)
     );
     panel.append(grid);
 
@@ -180,14 +180,9 @@
       frag.append(summary);
     }
 
-    const orderedGpus = state.gpus
-      .map((gpu, position) => ({ gpu, position }))
-      .sort((left, right) => {
-        const leftPinned = left.gpu.uuid === pinnedGpuUuid ? 1 : 0;
-        const rightPinned = right.gpu.uuid === pinnedGpuUuid ? 1 : 0;
-        return rightPinned - leftPinned || left.position - right.position;
-      })
-      .map(entry => entry.gpu);
+    const orderedGpus = state.gpus.slice();
+    const pinned = orderedGpus.findIndex(gpu => gpu.uuid === pinnedGpuUuid);
+    if (pinned > 0) orderedGpus.unshift(...orderedGpus.splice(pinned, 1));
 
     const list = el('div', 'gpu-list');
     for (const gpu of orderedGpus) list.append(renderGpu(gpu));
@@ -205,4 +200,5 @@
     };
     render();
   });
+  vscode.postMessage({ type: 'ready' });
 })();

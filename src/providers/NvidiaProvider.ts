@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import * as vscode from "vscode";
-import { GpuInfo, GpuProcess } from "../core/types";
-import { GpuProvider, GpuProviderProbe } from "./GpuProvider";
+import { GpuInfo } from "../core/types";
+import { GpuProvider } from "./GpuProvider";
 
 interface CommandOutcome {
   code: number | null;
@@ -26,10 +26,7 @@ const ALL_FIELDS = [
   "memory.total",
   "temperature.gpu",
   "power.draw",
-  "power.limit",
-  "clocks.gr",
-  "clocks.mem",
-  "driver_version"
+  "power.limit"
 ] as const;
 
 /** Metrics every nvidia-smi build supporting --query-gpu understands. */
@@ -46,15 +43,13 @@ const CSV_FORMAT = "--format=csv,noheader,nounits";
 const MAX_DETAIL_LENGTH = 300;
 
 export class NvidiaProvider implements GpuProvider {
-  readonly name = "NVIDIA";
-
   private workingFields?: readonly string[];
   private cachedForExecutable?: string;
 
   private get executable(): string {
     return vscode.workspace
       .getConfiguration("gpuScope")
-      .get<string>("nvidiaSmiPath", "nvidia-smi");
+      .get<string>("nvidiaSmiPath", "nvidia-smi").trim() || "nvidia-smi";
   }
 
   private get timeoutMs(): number {
@@ -70,34 +65,10 @@ export class NvidiaProvider implements GpuProvider {
     return Math.min(60000, Math.max(1000, value));
   }
 
-  async probe(): Promise<GpuProviderProbe> {
-    const executable = this.executable;
-    const timeoutMs = Math.min(5000, this.timeoutMs);
-    const outcome = await this.run(["--version"], timeoutMs);
-
-    if (outcome.code === 0) {
-      return { ok: true };
-    }
-
-    const detail = this.describe(outcome, timeoutMs);
-    const hint = this.hintFor(outcome, detail);
-
-    return {
-      ok: false,
-      message: [`${executable} is not usable: ${detail}`, hint]
-        .filter(Boolean)
-        .join(" ")
-    };
-  }
-
-  async isAvailable(): Promise<boolean> {
-    return (await this.probe()).ok;
-  }
-
   async getGpus(): Promise<GpuInfo[]> {
     const { fields, rows } = await this.queryGpuRows();
 
-    const gpus = rows.map((values): GpuInfo => {
+    return rows.map((values): GpuInfo => {
       const read = (field: string): string | undefined => {
         const position = fields.indexOf(field);
         return position >= 0 ? values[position] : undefined;
@@ -116,20 +87,9 @@ export class NvidiaProvider implements GpuProvider {
         memoryTotalMiB: this.number(read("memory.total")) ?? 0,
         temperature: this.number(read("temperature.gpu")),
         powerDraw: this.number(read("power.draw")),
-        powerLimit: this.number(read("power.limit")),
-        coreClock: this.number(read("clocks.gr")),
-        memoryClock: this.number(read("clocks.mem")),
-        driverVersion: read("driver_version") || undefined,
-        processes: []
+        powerLimit: this.number(read("power.limit"))
       };
     });
-
-    const processes = await this.getProcesses();
-    for (const gpu of gpus) {
-      gpu.processes = processes.get(gpu.uuid) ?? [];
-    }
-
-    return gpus;
   }
 
   private async queryGpuRows(): Promise<{
@@ -143,8 +103,8 @@ export class NvidiaProvider implements GpuProvider {
       this.cachedForExecutable = executable;
     }
 
-    const attempts: readonly (readonly string[])[] = this.workingFields
-      ? [this.workingFields]
+    const attempts: readonly (readonly string[])[] = this.workingFields === BASIC_FIELDS
+      ? [BASIC_FIELDS]
       : [ALL_FIELDS, BASIC_FIELDS];
 
     const failures: string[] = [];
@@ -159,14 +119,16 @@ export class NvidiaProvider implements GpuProvider {
       lastOutcome = outcome;
 
       if (outcome.code === 0) {
-        const rows = parseCsv(outcome.stdout);
+        const rows = parseCsv(outcome.stdout).filter(row =>
+          row.length === fields.length && /^\d+$/.test(row[0])
+        );
 
         if (rows.length > 0) {
           this.workingFields = fields;
           return { fields, rows };
         }
 
-        lastDetail = `no GPUs reported (exit code 0, empty output)`;
+        lastDetail = `no valid GPU rows: ${this.outputDetail(outcome) || "empty output"}`;
         failures.push(lastDetail);
         continue;
       }
@@ -174,6 +136,7 @@ export class NvidiaProvider implements GpuProvider {
       lastDetail = this.describe(outcome);
       const scope = fields === ALL_FIELDS ? "full query" : "basic query";
       failures.push(`${scope} failed: ${lastDetail}`);
+      if (outcome.timedOut || outcome.spawnError || outcome.code === 6) break;
     }
 
     const summary = failures.length > 1
@@ -185,42 +148,6 @@ export class NvidiaProvider implements GpuProvider {
     throw new Error(
       [summary, hint, `Executable: ${this.executable}`].filter(Boolean).join("\n")
     );
-  }
-
-  private async getProcesses(): Promise<Map<string, GpuProcess[]>> {
-    const result = new Map<string, GpuProcess[]>();
-
-    const outcome = await this.run([
-      "--query-compute-apps=gpu_uuid,pid,process_name,used_memory",
-      CSV_FORMAT
-    ]);
-
-    if (outcome.code !== 0) {
-      // On some Windows/WDDM systems nvidia-smi cannot expose per-process VRAM.
-      // The rest of the GPU metrics remain usable, so process collection is optional.
-      return result;
-    }
-
-    for (const values of parseCsv(outcome.stdout)) {
-      const uuid = values[0];
-      const pid = this.number(values[1]);
-      const processName = values.slice(2, -1).join(",") || "Unknown process";
-      const memoryUsed = this.number(values[values.length - 1]);
-
-      if (!uuid || pid === undefined) {
-        continue;
-      }
-
-      const list = result.get(uuid) ?? [];
-      list.push({
-        pid,
-        name: processName,
-        memoryUsedMiB: memoryUsed
-      });
-      result.set(uuid, list);
-    }
-
-    return result;
   }
 
   private run(args: readonly string[], timeoutMs = this.timeoutMs): Promise<CommandOutcome> {

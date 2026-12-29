@@ -50,17 +50,18 @@ export class SystemMonitor {
   private readCpuUsage(): number {
     const current: CpuSample = { ticks: this.readTicks(), at: Date.now() };
     const previous = this.previous;
-    this.previous = current;
 
     const totalDelta = current.ticks.total - previous.ticks.total;
     const idleDelta = current.ticks.idle - previous.ticks.idle;
 
     // Too short a window yields tick quantization noise (often a false 0% or
     // 100%), so keep the previous reading instead of publishing it.
+    if (totalDelta < 0 || current.at < previous.at) this.previous = current;
     if (totalDelta <= 0 || current.at - previous.at < SystemMonitor.minWindowMs) {
       return this.lastCpuUsage;
     }
 
+    this.previous = current;
     const usage = (1 - idleDelta / totalDelta) * 100;
     this.lastCpuUsage = Math.round(Math.max(0, Math.min(100, usage)) * 10) / 10;
     return this.lastCpuUsage;
@@ -89,6 +90,7 @@ export class SystemMonitor {
    * readable; other platforms (and failures) fall back to the OS value.
    */
   private readAvailableMemoryBytes(): number | undefined {
+    if (process.platform !== "linux") return undefined;
     try {
       const meminfo = fs.readFileSync("/proc/meminfo", "utf8");
       const match = /^MemAvailable:\s+(\d+)\s*kB/m.exec(meminfo);

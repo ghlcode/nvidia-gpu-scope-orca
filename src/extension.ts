@@ -13,6 +13,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   context.subscriptions.push(
     monitor,
     statusBar,
+    dashboard,
     vscode.window.registerWebviewViewProvider(
       DashboardProvider.viewType,
       dashboard,
@@ -28,19 +29,21 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeConfiguration(event => {
       if (
         event.affectsConfiguration("gpuScope.refreshInterval") ||
-        event.affectsConfiguration("gpuScope.nvidiaSmiPath")
+        event.affectsConfiguration("gpuScope.nvidiaSmiPath") ||
+        event.affectsConfiguration("gpuScope.queryTimeout")
       ) {
         monitor.restart();
       }
     })
   );
 
-  const probe = await provider.probe();
-  if (!probe.ok) {
+  const firstSample = monitor.onDidUpdate(({ error }) => {
+    firstSample.dispose();
+    if (!error) return;
     const openSettings = "Open Settings";
     void vscode.window
       .showWarningMessage(
-        `NVIDIA GPU Scope: ${probe.message ?? "nvidia-smi is unavailable."}`,
+        `NVIDIA GPU Scope: ${error}`,
         openSettings
       )
       .then(choice => {
@@ -51,8 +54,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
           );
         }
       });
-  }
-
+  });
+  context.subscriptions.push(firstSample);
   monitor.start();
 
   const firstRunKey = "gpuScope.v0.2.dashboardOpened";

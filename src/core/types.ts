@@ -1,9 +1,3 @@
-export interface GpuProcess {
-  pid: number;
-  name: string;
-  memoryUsedMiB?: number;
-}
-
 export interface GpuInfo {
   index: number;
   uuid: string;
@@ -14,10 +8,6 @@ export interface GpuInfo {
   temperature?: number;
   powerDraw?: number;
   powerLimit?: number;
-  coreClock?: number;
-  memoryClock?: number;
-  driverVersion?: string;
-  processes: GpuProcess[];
 }
 
 export interface GpuSnapshot {
